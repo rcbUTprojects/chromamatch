@@ -71,13 +71,19 @@ def load_paint_database(path):
         cleaned[name] = {"lab": [float(c) for c in lab], "weight": weight}
 
         # Optional two-constant Kubelka-Munk coefficients (per RGB channel).
-        if "K" in entry or "S" in entry:
-            k_vals, s_vals = entry.get("K"), entry.get("S")
+        has_k = "K" in entry
+        has_s = "S" in entry
+        if has_k and has_s:
+            k_vals, s_vals = entry["K"], entry["S"]
             if not (isinstance(k_vals, (list, tuple)) and len(k_vals) == 3
                     and isinstance(s_vals, (list, tuple)) and len(s_vals) == 3):
                 raise ValueError(f"Paint '{name}' K/S must each be 3-value lists.")
             cleaned[name]["K"] = [max(0.0, float(c)) for c in k_vals]
             cleaned[name]["S"] = [max(1e-6, float(c)) for c in s_vals]
+        elif has_k or has_s:
+            raise ValueError(
+                f"Paint '{name}' must include both 'K' and 'S' for two-constant mixing, or neither."
+            )
 
     # Mutate in place so existing references (e.g. default args) see the update.
     PAINT_DATABASE.clear()
