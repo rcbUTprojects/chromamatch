@@ -343,7 +343,9 @@ python Chromamatch.py -i input/portrait.jpg -k 20 --portrait --style zorn
 python Chromamatch.py -i input/portrait.jpg -k 20 --portrait --style rembrandt
 ```
 
-**Implemented:** `sargent`. Other profiles in this document are planned.
+**Implemented:** all fourteen profiles (`sargent`, `zorn`, `rembrandt`, `vermeer`,
+`velazquez`, `caravaggio`, `fechin`, `hals`, `bouguereau`, `repin`, `titian`,
+`van-gogh`, `degas`, `toulouse-lautrec`).
 
 Styled files will use a suffix, e.g.:
 

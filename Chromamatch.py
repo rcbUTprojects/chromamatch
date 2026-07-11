@@ -47,6 +47,7 @@ DEFAULT_PAINT_DB_FILE = "paint_database.json"
 OUTPUT_DIR = "output"
 
 # Style profiles reshape posterized regions and outline edges; palette/recipes stay fixed.
+# edge_keep_percentile: strength percentile cutoff (higher = fewer edges kept).
 STYLE_PROFILES = {
     "sargent": {
         "display_name": "Sargent",
@@ -57,7 +58,138 @@ STYLE_PROFILES = {
         "shadow_edge_extra_percentile": 18.0,
         "focal_face_percentile_relief": 22.0,
     },
+    "zorn": {
+        "display_name": "Zorn",
+        "value_bands": 4,
+        "merge_value_threshold": 18.0,
+        "merge_all_same_band": True,
+        "edge_keep_percentile": 75.0,
+        "shadow_l_threshold": 48.0,
+        "shadow_edge_extra_percentile": 22.0,
+        "focal_face_percentile_relief": 18.0,
+    },
+    "rembrandt": {
+        "display_name": "Rembrandt",
+        "value_bands": 4,
+        "merge_value_threshold": 10.0,
+        "dark_band_merge_bonus": 10.0,
+        "edge_keep_percentile": 55.0,
+        "shadow_l_threshold": 50.0,
+        "shadow_edge_extra_percentile": 28.0,
+        "focal_face_percentile_relief": 20.0,
+    },
+    "vermeer": {
+        "display_name": "Vermeer",
+        "value_bands": 6,
+        "merge_value_threshold": 8.0,
+        "edge_keep_percentile": 72.0,
+        "global_edge_extra_percentile": 8.0,
+        "shadow_l_threshold": 42.0,
+        "shadow_edge_extra_percentile": 12.0,
+        "focal_face_percentile_relief": 15.0,
+    },
+    "velazquez": {
+        "display_name": "Velazquez",
+        "value_bands": 5,
+        "merge_value_threshold": 16.0,
+        "merge_all_same_band": True,
+        "edge_keep_percentile": 80.0,
+        "shadow_l_threshold": 46.0,
+        "shadow_edge_extra_percentile": 25.0,
+        "focal_face_percentile_relief": 28.0,
+        "peripheral_edge_extra_percentile": 12.0,
+    },
+    "caravaggio": {
+        "display_name": "Caravaggio",
+        "value_bands": 3,
+        "merge_value_threshold": 15.0,
+        "merge_all_same_band": True,
+        "edge_keep_percentile": 60.0,
+        "shadow_l_threshold": 52.0,
+        "shadow_edge_extra_percentile": 32.0,
+        "focal_face_percentile_relief": 18.0,
+    },
+    "fechin": {
+        "display_name": "Fechin",
+        "value_bands": 5,
+        "merge_value_threshold": 7.0,
+        "edge_keep_percentile": 45.0,
+        "shadow_l_threshold": 45.0,
+        "shadow_edge_extra_percentile": 15.0,
+        "focal_face_percentile_relief": 25.0,
+        "lit_l_threshold": 55.0,
+        "lit_edge_percentile_relief": 18.0,
+    },
+    "hals": {
+        "display_name": "Hals",
+        "value_bands": 4,
+        "merge_value_threshold": 11.0,
+        "edge_keep_percentile": 70.0,
+        "shadow_l_threshold": 44.0,
+        "shadow_edge_extra_percentile": 14.0,
+        "focal_face_percentile_relief": 25.0,
+    },
+    "bouguereau": {
+        "display_name": "Bouguereau",
+        "value_bands": 7,
+        "merge_value_threshold": 5.0,
+        "edge_keep_percentile": 85.0,
+        "global_edge_extra_percentile": 10.0,
+        "shadow_l_threshold": 40.0,
+        "shadow_edge_extra_percentile": 8.0,
+        "focal_face_percentile_relief": 10.0,
+    },
+    "repin": {
+        "display_name": "Repin",
+        "value_bands": 5,
+        "merge_value_threshold": 10.0,
+        "edge_keep_percentile": 60.0,
+        "shadow_l_threshold": 45.0,
+        "shadow_edge_extra_percentile": 18.0,
+        "focal_face_percentile_relief": 18.0,
+    },
+    "titian": {
+        "display_name": "Titian",
+        "value_bands": 5,
+        "merge_value_threshold": 10.0,
+        "edge_keep_percentile": 65.0,
+        "shadow_l_threshold": 44.0,
+        "shadow_edge_extra_percentile": 14.0,
+        "focal_face_percentile_relief": 16.0,
+    },
+    "van-gogh": {
+        "display_name": "Van Gogh",
+        "value_bands": 6,
+        "merge_value_threshold": 6.0,
+        "edge_keep_percentile": 40.0,
+        "shadow_l_threshold": 40.0,
+        "shadow_edge_extra_percentile": 8.0,
+        "focal_face_percentile_relief": 12.0,
+    },
+    "degas": {
+        "display_name": "Degas",
+        "value_bands": 4,
+        "merge_value_threshold": 13.0,
+        "edge_keep_percentile": 60.0,
+        "shadow_l_threshold": 45.0,
+        "shadow_edge_extra_percentile": 12.0,
+        "focal_face_percentile_relief": 15.0,
+        "silhouette_edge_boost": True,
+    },
+    "toulouse-lautrec": {
+        "display_name": "Toulouse-Lautrec",
+        "value_bands": 4,
+        "merge_value_threshold": 20.0,
+        "merge_all_same_band": True,
+        "cross_band_merge_threshold": 10.0,
+        "edge_keep_percentile": 50.0,
+        "shadow_l_threshold": 42.0,
+        "shadow_edge_extra_percentile": 10.0,
+        "focal_face_percentile_relief": 10.0,
+    },
 }
+
+STYLE_CHOICES = ["none"] + sorted(STYLE_PROFILES.keys())
 
 
 def get_style_profile(style_name):
@@ -878,10 +1010,26 @@ def _label_adjacency_pairs(labels):
     return pairs
 
 
+def _merge_labels(a, b, bands, lab, profile):
+    """Return True when palette labels *a* and *b* should union under *profile*."""
+    cross_thr = profile.get("cross_band_merge_threshold")
+    if cross_thr is not None and abs(float(lab[a, 0]) - float(lab[b, 0])) <= float(cross_thr):
+        return True
+    if profile.get("merge_all_same_band") and bands[a] == bands[b]:
+        return True
+    if bands[a] != bands[b]:
+        return False
+    merge_l = float(profile.get("merge_value_threshold", 12.0))
+    dark_bonus = float(profile.get("dark_band_merge_bonus", 0.0))
+    if dark_bonus and min(bands[a], bands[b]) <= 1:
+        merge_l += dark_bonus
+    return abs(float(lab[a, 0]) - float(lab[b, 0])) <= merge_l
+
+
 def apply_style_to_labels(labels_2d, palette_lab, profile):
     """
-    Sargent-style simplification: merge adjacent regions that share a value band
-    and are close in lightness, favouring the palette colour with more coverage.
+    Style-guided simplification: merge adjacent regions per the active profile,
+    favouring the palette colour with more coverage in each merged group.
     """
     labels = labels_2d.astype(np.uint8)
     n = len(palette_lab)
@@ -905,11 +1053,8 @@ def apply_style_to_labels(labels_2d, palette_lab, profile):
             else:
                 parent[ra] = rb
 
-    merge_l = float(profile.get("merge_value_threshold", 12.0))
     for a, b in _label_adjacency_pairs(labels):
-        if bands[a] != bands[b]:
-            continue
-        if abs(float(lab[a, 0]) - float(lab[b, 0])) <= merge_l:
+        if _merge_labels(a, b, bands, lab, profile):
             union(a, b)
 
     groups = {}
@@ -966,30 +1111,61 @@ def _face_emphasis_map(img_rgb, target_shape):
     return np.clip(emphasis, 0.0, 1.0)
 
 
+def _silhouette_edge_map(labels):
+    """Boundary of the foreground subject (corner-voted background label)."""
+    corners = [int(labels[0, 0]), int(labels[0, -1]), int(labels[-1, 0]), int(labels[-1, -1])]
+    bg = max(set(corners), key=corners.count)
+    fg = (labels != bg).astype(np.uint8) * 255
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    return cv2.morphologyEx(fg, cv2.MORPH_GRADIENT, kernel) > 0
+
+
 def _style_edge_keep_mask(strength, labels_styled, palette_lab, profile, img_rgb):
     """
     Decide which boundary pixels survive on styled outline plates.
-    Sargent: keep only the strongest ~30% of edges, lose more in shadow, keep
-    more near the face.
+    Thresholds are tuned per profile (shadow loss, face bias, lit-area detail, etc.).
     """
     nonzero = strength[strength > 1e-6]
     if nonzero.size == 0:
         return np.zeros_like(strength, dtype=bool)
 
     base_pct = float(profile.get("edge_keep_percentile", 70.0))
+    base_pct += float(profile.get("global_edge_extra_percentile", 0.0))
     shadow_extra = float(profile.get("shadow_edge_extra_percentile", 18.0))
     face_relief = float(profile.get("focal_face_percentile_relief", 22.0))
+    lit_relief = float(profile.get("lit_edge_percentile_relief", 0.0))
+    peripheral_extra = float(profile.get("peripheral_edge_extra_percentile", 0.0))
 
     base_thr = float(np.percentile(nonzero, base_pct))
     shadow_thr = float(np.percentile(nonzero, min(98.0, base_pct + shadow_extra)))
     face_thr = float(np.percentile(nonzero, max(0.0, base_pct - face_relief)))
+    lit_thr = float(np.percentile(nonzero, max(0.0, base_pct - lit_relief))) if lit_relief else base_thr
+    peripheral_thr = float(np.percentile(nonzero, min(98.0, base_pct + peripheral_extra)))
 
     lightness = np.asarray(palette_lab, dtype=np.float32)[labels_styled, 0]
     in_shadow = lightness < float(profile.get("shadow_l_threshold", 45.0))
-    keep = np.where(in_shadow, strength >= shadow_thr, strength >= base_thr)
+    lit_mask = lightness >= float(profile.get("lit_l_threshold", 100.0))
+
+    if lit_relief:
+        keep = np.where(
+            lit_mask,
+            strength >= lit_thr,
+            np.where(in_shadow, strength >= shadow_thr, strength >= base_thr),
+        )
+    else:
+        keep = np.where(in_shadow, strength >= shadow_thr, strength >= base_thr)
 
     face_map = _face_emphasis_map(img_rgb, labels_styled.shape)
-    keep |= (face_map > 0.25) & (strength >= face_thr)
+    if peripheral_extra:
+        keep |= (face_map > 0.20) & (strength >= face_thr)
+        keep |= (face_map <= 0.20) & (strength >= peripheral_thr)
+    else:
+        keep |= (face_map > 0.25) & (strength >= face_thr)
+
+    if profile.get("silhouette_edge_boost"):
+        silhouette = _silhouette_edge_map(labels_styled)
+        keep |= silhouette & (strength >= face_thr)
+
     return keep
 
 
@@ -1664,10 +1840,10 @@ def main():
     )
     parser.add_argument(
         "--style",
-        choices=["none", "sargent"],
+        choices=STYLE_CHOICES,
         default="none",
         help="Also emit styled posterized/outlines (palette and recipes unchanged). "
-             "Currently: sargent (broad masses, selective edges).",
+             f"Choices: {', '.join(STYLE_CHOICES[1:])}.",
     )
    
     args = parser.parse_args()
