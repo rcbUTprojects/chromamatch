@@ -1,3 +1,4 @@
+input/
 output/
 *.egg-info/
 .eggs/
