@@ -347,6 +347,10 @@ python Chromamatch.py -i input/portrait.jpg -k 20 --portrait --style rembrandt
 `velazquez`, `caravaggio`, `fechin`, `hals`, `bouguereau`, `repin`, `titian`,
 `van-gogh`, `degas`, `toulouse-lautrec`).
 
+Edit or extend profiles in **`styles.json`** (auto-loaded). Optional fields include
+`temperature_push` (warm-shift for Titian-style posterized/temperature maps) and all
+merge/edge parameters documented per profile below.
+
 Styled files will use a suffix, e.g.:
 
 - `output/chromamatch_canvas_posterized_sargent.pdf`

@@ -1,0 +1,141 @@
+{
+  "sargent": {
+    "display_name": "Sargent",
+    "value_bands": 5,
+    "merge_value_threshold": 12.0,
+    "edge_keep_percentile": 70.0,
+    "shadow_l_threshold": 45.0,
+    "shadow_edge_extra_percentile": 18.0,
+    "focal_face_percentile_relief": 22.0
+  },
+  "zorn": {
+    "display_name": "Zorn",
+    "value_bands": 4,
+    "merge_value_threshold": 18.0,
+    "merge_all_same_band": true,
+    "edge_keep_percentile": 75.0,
+    "shadow_l_threshold": 48.0,
+    "shadow_edge_extra_percentile": 22.0,
+    "focal_face_percentile_relief": 18.0
+  },
+  "rembrandt": {
+    "display_name": "Rembrandt",
+    "value_bands": 4,
+    "merge_value_threshold": 10.0,
+    "dark_band_merge_bonus": 10.0,
+    "edge_keep_percentile": 55.0,
+    "shadow_l_threshold": 50.0,
+    "shadow_edge_extra_percentile": 28.0,
+    "focal_face_percentile_relief": 20.0
+  },
+  "vermeer": {
+    "display_name": "Vermeer",
+    "value_bands": 6,
+    "merge_value_threshold": 8.0,
+    "edge_keep_percentile": 72.0,
+    "global_edge_extra_percentile": 8.0,
+    "shadow_l_threshold": 42.0,
+    "shadow_edge_extra_percentile": 12.0,
+    "focal_face_percentile_relief": 15.0
+  },
+  "velazquez": {
+    "display_name": "Velazquez",
+    "value_bands": 5,
+    "merge_value_threshold": 16.0,
+    "merge_all_same_band": true,
+    "edge_keep_percentile": 80.0,
+    "shadow_l_threshold": 46.0,
+    "shadow_edge_extra_percentile": 25.0,
+    "focal_face_percentile_relief": 28.0,
+    "peripheral_edge_extra_percentile": 12.0
+  },
+  "caravaggio": {
+    "display_name": "Caravaggio",
+    "value_bands": 3,
+    "merge_value_threshold": 15.0,
+    "merge_all_same_band": true,
+    "edge_keep_percentile": 60.0,
+    "shadow_l_threshold": 52.0,
+    "shadow_edge_extra_percentile": 32.0,
+    "focal_face_percentile_relief": 18.0
+  },
+  "fechin": {
+    "display_name": "Fechin",
+    "value_bands": 5,
+    "merge_value_threshold": 7.0,
+    "edge_keep_percentile": 45.0,
+    "shadow_l_threshold": 45.0,
+    "shadow_edge_extra_percentile": 15.0,
+    "focal_face_percentile_relief": 25.0,
+    "lit_l_threshold": 55.0,
+    "lit_edge_percentile_relief": 18.0
+  },
+  "hals": {
+    "display_name": "Hals",
+    "value_bands": 4,
+    "merge_value_threshold": 11.0,
+    "edge_keep_percentile": 70.0,
+    "shadow_l_threshold": 44.0,
+    "shadow_edge_extra_percentile": 14.0,
+    "focal_face_percentile_relief": 25.0
+  },
+  "bouguereau": {
+    "display_name": "Bouguereau",
+    "value_bands": 7,
+    "merge_value_threshold": 5.0,
+    "edge_keep_percentile": 85.0,
+    "global_edge_extra_percentile": 10.0,
+    "shadow_l_threshold": 40.0,
+    "shadow_edge_extra_percentile": 8.0,
+    "focal_face_percentile_relief": 10.0
+  },
+  "repin": {
+    "display_name": "Repin",
+    "value_bands": 5,
+    "merge_value_threshold": 10.0,
+    "edge_keep_percentile": 60.0,
+    "shadow_l_threshold": 45.0,
+    "shadow_edge_extra_percentile": 18.0,
+    "focal_face_percentile_relief": 18.0
+  },
+  "titian": {
+    "display_name": "Titian",
+    "value_bands": 5,
+    "merge_value_threshold": 10.0,
+    "edge_keep_percentile": 65.0,
+    "shadow_l_threshold": 44.0,
+    "shadow_edge_extra_percentile": 14.0,
+    "focal_face_percentile_relief": 16.0,
+    "temperature_push": 0.35
+  },
+  "van-gogh": {
+    "display_name": "Van Gogh",
+    "value_bands": 6,
+    "merge_value_threshold": 6.0,
+    "edge_keep_percentile": 40.0,
+    "shadow_l_threshold": 40.0,
+    "shadow_edge_extra_percentile": 8.0,
+    "focal_face_percentile_relief": 12.0
+  },
+  "degas": {
+    "display_name": "Degas",
+    "value_bands": 4,
+    "merge_value_threshold": 13.0,
+    "edge_keep_percentile": 60.0,
+    "shadow_l_threshold": 45.0,
+    "shadow_edge_extra_percentile": 12.0,
+    "focal_face_percentile_relief": 15.0,
+    "silhouette_edge_boost": true
+  },
+  "toulouse-lautrec": {
+    "display_name": "Toulouse-Lautrec",
+    "value_bands": 4,
+    "merge_value_threshold": 20.0,
+    "merge_all_same_band": true,
+    "cross_band_merge_threshold": 10.0,
+    "edge_keep_percentile": 50.0,
+    "shadow_l_threshold": 42.0,
+    "shadow_edge_extra_percentile": 10.0,
+    "focal_face_percentile_relief": 10.0
+  }
+}

@@ -47,6 +47,7 @@ PAINT_DATABASE = {
 # If a calibration file produced by calibrate_paints.py sits next to this
 # script, it is loaded automatically (overridable with --paint-db).
 DEFAULT_PAINT_DB_FILE = "paint_database.json"
+DEFAULT_STYLES_FILE = "styles.json"
 OUTPUT_DIR = "output"
 
 # Style profiles reshape posterized regions and outline edges; palette/recipes stay fixed.
@@ -159,6 +160,7 @@ STYLE_PROFILES = {
         "shadow_l_threshold": 44.0,
         "shadow_edge_extra_percentile": 14.0,
         "focal_face_percentile_relief": 16.0,
+        "temperature_push": 0.35,
     },
     "van-gogh": {
         "display_name": "Van Gogh",
@@ -192,7 +194,16 @@ STYLE_PROFILES = {
     },
 }
 
-STYLE_CHOICES = ["none", "all"] + sorted(STYLE_PROFILES.keys())
+_BUILTIN_STYLE_PROFILES = STYLE_PROFILES.copy()
+
+
+def refresh_style_choices():
+    """Rebuild CLI style choices after loading custom profiles."""
+    global STYLE_CHOICES
+    STYLE_CHOICES = ["none", "all"] + sorted(STYLE_PROFILES.keys())
+
+
+refresh_style_choices()
 
 TOTAL_STEPS = 11
 PREP_PAINT_ML_PER_SQIN = 0.12  # rough block-in pool scaling (ml per sq in, all colours)
@@ -258,7 +269,7 @@ def scale_style_profile(profile, strength):
         "merge_value_threshold", "dark_band_merge_bonus",
         "global_edge_extra_percentile", "shadow_edge_extra_percentile",
         "focal_face_percentile_relief", "peripheral_edge_extra_percentile",
-        "lit_edge_percentile_relief",
+        "lit_edge_percentile_relief", "temperature_push",
     ):
         if key in profile:
             scaled[key] = float(profile[key]) * s
@@ -292,6 +303,111 @@ def resolve_style_list(style_name):
     if style_name == "all":
         return sorted(STYLE_PROFILES.keys())
     return [style_name.lower()]
+
+
+_STYLE_NUMERIC_KEYS = {
+    "value_bands", "merge_value_threshold", "edge_keep_percentile",
+    "shadow_l_threshold", "shadow_edge_extra_percentile", "focal_face_percentile_relief",
+    "dark_band_merge_bonus", "global_edge_extra_percentile", "peripheral_edge_extra_percentile",
+    "lit_l_threshold", "lit_edge_percentile_relief", "cross_band_merge_threshold",
+    "temperature_push",
+}
+
+
+def _validate_style_profile(profile, slug):
+    """Normalize and validate one style profile entry from JSON."""
+    if not isinstance(profile, dict):
+        raise ValueError(f"Style '{slug}' must be a JSON object.")
+    cleaned = dict(profile)
+    if "display_name" not in cleaned:
+        cleaned["display_name"] = slug.replace("-", " ").title()
+    if "value_bands" not in cleaned:
+        cleaned["value_bands"] = 5
+    if "merge_value_threshold" not in cleaned:
+        cleaned["merge_value_threshold"] = 12.0
+    if "edge_keep_percentile" not in cleaned:
+        cleaned["edge_keep_percentile"] = 70.0
+    for key in _STYLE_NUMERIC_KEYS:
+        if key in cleaned:
+            cleaned[key] = float(cleaned[key]) if key != "value_bands" else int(cleaned[key])
+    for key in ("merge_all_same_band", "silhouette_edge_boost"):
+        if key in cleaned:
+            cleaned[key] = bool(cleaned[key])
+    return cleaned
+
+
+def load_style_profiles(path):
+    """Load/override style profiles from a JSON file (e.g. styles.json)."""
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict) or not data:
+        raise ValueError("Style profiles file must be a non-empty JSON object.")
+    for key, profile in data.items():
+        slug = str(key).lower().strip()
+        STYLE_PROFILES[slug] = _validate_style_profile(profile, slug)
+    refresh_style_choices()
+    return STYLE_PROFILES
+
+
+def _lab_rows_to_rgb(lab_rows):
+    """Convert palette LAB rows to display RGB uint8."""
+    batch = np.asarray(lab_rows, dtype=np.float32).reshape(1, -1, 3)
+    rgb = cv2.cvtColor(batch, cv2.COLOR_LAB2RGB)[0]
+    return (np.clip(rgb, 0, 1) * 255).astype(np.uint8)
+
+
+def _temperature_push_lab(palette_lab, push):
+    """Shift palette warmth in LAB. Positive push = warmer (Titian-style)."""
+    if not push:
+        return np.asarray(palette_lab, dtype=np.float32)
+    lab = np.asarray(palette_lab, dtype=np.float32).copy()
+    lab[:, 1] = np.clip(lab[:, 1] + push * 2.5, -128.0, 127.0)
+    lab[:, 2] = np.clip(lab[:, 2] + push * 6.0, -128.0, 127.0)
+    return lab
+
+
+def print_color_profile_warnings(image_path, palette_lab, recipes):
+    """Print display/print gamut cautions for the source photo and palette."""
+    warnings = []
+    try:
+        with Image.open(image_path) as im:
+            if im.info.get("icc_profile"):
+                warnings.append(
+                    "Source image embeds an ICC profile. ChromaMatch clusters decoded RGB "
+                    "pixels — colours may differ on unmanaged or wide-gamut displays."
+                )
+            else:
+                warnings.append(
+                    "Source image has no embedded ICC profile; assuming sRGB. "
+                    "Reference prints may not match your monitor without color management."
+                )
+    except OSError:
+        pass
+
+    poor = sum(1 for r in recipes if r.get("delta_e", 0) >= 7.0)
+    fair = sum(1 for r in recipes if 4.0 <= r.get("delta_e", 0) < 7.0)
+    if poor:
+        warnings.append(
+            f"{poor} palette colour(s) have poor paint matches (dE >= 7). "
+            "Calibrate with calibrate_paints.py or reduce -k."
+        )
+    elif fair:
+        warnings.append(
+            f"{fair} palette colour(s) have only fair paint matches (dE 4-7). "
+            "Consider calibration for print-critical work."
+        )
+
+    chroma = np.hypot(palette_lab[:, 1], palette_lab[:, 2])
+    if float(np.max(chroma)) > 55.0:
+        warnings.append(
+            "Palette includes high-chroma colours that may exceed home-printer gamut; "
+            "verify mixes on canvas under your studio lighting."
+        )
+
+    if warnings:
+        print("Color profile / gamut notes:")
+        for note in warnings:
+            print(f"  ! {note}")
 
 
 def _ensure_parent_dir(path):
@@ -1493,13 +1609,17 @@ def generate_canvas_pdfs(
         styled_posterized_image = (
             _styled_output_path(out_posterized_image, style_slug) if out_posterized_image else None
         )
+        push = float(scaled.get("temperature_push", 0) or 0)
+        style_palette_rgb = palette_rgb
+        if push:
+            style_palette_rgb = _lab_rows_to_rgb(_temperature_push_lab(palette_lab, push))
         _write_posterized_outlines_bundle(
             labels_styled_high,
             _styled_output_path(out_posterized_path, style_slug),
             _styled_output_path(out_outlines_path, style_slug),
             _styled_output_path(out_outlines_image, style_slug) if out_outlines_image else None,
             styled_posterized_label,
-            palette_rgb,
+            style_palette_rgb,
             palette_names,
             computed_recipes,
             canvas_w,
@@ -1843,7 +1963,8 @@ def _lerp_color(c0, c1, t):
 
 
 def generate_temperature_pdf(
-    output_path, palette_lab, labels_2d, canvas_w, canvas_h, grid_size, style_display=None,
+    output_path, palette_lab, labels_2d, canvas_w, canvas_h, grid_size,
+    style_display=None, temperature_push=0.0,
 ):
     prefix = f"[9/{TOTAL_STEPS}]" if not style_display else "       "
     label_tag = f" ({style_display} style)" if style_display else ""
@@ -1862,6 +1983,8 @@ def generate_temperature_pdf(
     if max_abs <= 1e-6:
         max_abs = 1.0
     t_norm = warmth / max_abs  # [-1, 1]
+    if temperature_push:
+        t_norm = np.clip(t_norm + float(temperature_push), -1.0, 1.0)
 
     warm_rgb = (212, 104, 38)     # orange
     cool_rgb = (54, 110, 206)     # blue
@@ -1916,8 +2039,48 @@ def generate_temperature_pdf(
     print("Success! Temperature map compiled.")
 
 
-def generate_edge_map_pdf(output_path, palette_lab, labels_2d, canvas_w, canvas_h, grid_size):
-    print(f"[10/{TOTAL_STEPS}] Generating edge (lost & found) map PDF: {output_path}...")
+def _compute_edge_map_images(palette_lab, labels_high_res, edge_keep_mask=None):
+    """Build lost-and-found and hard-edge RGB plates from posterized labels."""
+    lab_img = np.asarray(palette_lab, dtype=np.float32)[labels_high_res]
+    gx = cv2.Sobel(lab_img, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(lab_img, cv2.CV_32F, 0, 1, ksize=3)
+    strength = np.sqrt(np.sum(gx * gx + gy * gy, axis=2))
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    strength = cv2.dilate(strength, kernel)
+
+    if edge_keep_mask is not None:
+        strength = np.where(edge_keep_mask, strength, 0.0)
+
+    smax = float(strength.max())
+    if smax <= 1e-6:
+        norm = np.zeros_like(strength)
+    else:
+        norm = strength / smax
+
+    vis = np.power(norm, 0.6)
+    lost_found = (255.0 * (1.0 - vis)).astype(np.uint8)
+    lost_found_rgb = np.repeat(lost_found[:, :, None], 3, axis=2)
+
+    nonzero = strength[strength > 1e-6]
+    if nonzero.size:
+        thr = np.percentile(nonzero, 65.0)
+        hard = strength >= max(thr, 1e-6)
+    else:
+        hard = np.zeros_like(strength, dtype=bool)
+    target_h_px, target_w_px = labels_high_res.shape
+    hard_img = np.full((target_h_px, target_w_px), 255, dtype=np.uint8)
+    hard_img[hard] = 0
+    hard_rgb = np.repeat(hard_img[:, :, None], 3, axis=2)
+    return lost_found_rgb, hard_rgb
+
+
+def generate_edge_map_pdf(
+    output_path, palette_lab, labels_2d, canvas_w, canvas_h, grid_size,
+    style_display=None, edge_keep_mask=None,
+):
+    prefix = f"[10/{TOTAL_STEPS}]" if not style_display else "       "
+    label_tag = f" ({style_display} style)" if style_display else ""
+    print(f"{prefix} Generating edge map{label_tag}: {output_path}...")
 
     _ensure_parent_dir(output_path)
     work_dir = os.path.dirname(output_path) or "."
@@ -1926,46 +2089,21 @@ def generate_edge_map_pdf(output_path, palette_lab, labels_2d, canvas_w, canvas_
     target_w_px = int(canvas_w * dpi)
     target_h_px = int(canvas_h * dpi)
     labels_high_res = cv2.resize(labels_2d, (target_w_px, target_h_px), interpolation=cv2.INTER_NEAREST)
+    if edge_keep_mask is not None and edge_keep_mask.shape != labels_high_res.shape:
+        edge_keep_mask = cv2.resize(
+            edge_keep_mask.astype(np.uint8), (target_w_px, target_h_px), interpolation=cv2.INTER_NEAREST
+        ) > 0
 
-    # Per-pixel CIELAB from the palette; gradient magnitude across the posterized
-    # boundaries approximates the local color difference (edge contrast).
-    lab_img = np.asarray(palette_lab, dtype=np.float32)[labels_high_res]
-    gx = cv2.Sobel(lab_img, cv2.CV_32F, 1, 0, ksize=3)
-    gy = cv2.Sobel(lab_img, cv2.CV_32F, 0, 1, ksize=3)
-    strength = np.sqrt(np.sum(gx * gx + gy * gy, axis=2))
-
-    # Thicken slightly so thin boundaries survive printing, preserving magnitude.
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
-    strength = cv2.dilate(strength, kernel)
-
-    smax = float(strength.max())
-    if smax <= 1e-6:
-        norm = np.zeros_like(strength)
-    else:
-        norm = strength / smax
-
-    # Continuous "lost & found": ink darkness scales with contrast (gamma lifts
-    # faint/soft edges into visibility). White = no edge, black = hardest edge.
-    vis = np.power(norm, 0.6)
-    lost_found = (255.0 * (1.0 - vis)).astype(np.uint8)
-    lost_found_rgb = np.repeat(lost_found[:, :, None], 3, axis=2)
-
-    # Hard-edges-only: keep the strongest transitions (the edges to commit to).
-    nonzero = strength[strength > 1e-6]
-    if nonzero.size:
-        thr = np.percentile(nonzero, 65.0)
-        hard = strength >= max(thr, 1e-6)
-    else:
-        hard = np.zeros_like(strength, dtype=bool)
-    hard_img = np.full((target_h_px, target_w_px), 255, dtype=np.uint8)
-    hard_img[hard] = 0
-    hard_rgb = np.repeat(hard_img[:, :, None], 3, axis=2)
+    lost_found_rgb, hard_rgb = _compute_edge_map_images(
+        palette_lab, labels_high_res, edge_keep_mask=edge_keep_mask,
+    )
 
     c_w_pts = canvas_w * 72
     c_h_pts = canvas_h * 72
+    style_suffix = f" - {style_display} style" if style_display else ""
     pages = [
-        (lost_found_rgb, os.path.join(work_dir, "temp_edges_lf.png"), f"Edge Map - lost & found ({canvas_w}x{canvas_h})"),
-        (hard_rgb, os.path.join(work_dir, "temp_edges_hard.png"), f"Hard Edges - commit crisp ({canvas_w}x{canvas_h})"),
+        (lost_found_rgb, os.path.join(work_dir, "temp_edges_lf.png"), f"Edge Map - lost & found{style_suffix} ({canvas_w}x{canvas_h})"),
+        (hard_rgb, os.path.join(work_dir, "temp_edges_hard.png"), f"Hard Edges - commit crisp{style_suffix} ({canvas_w}x{canvas_h})"),
     ]
 
     edge_pdf = canvas.Canvas(output_path, pagesize=(c_w_pts, c_h_pts))
@@ -2455,9 +2593,236 @@ def suggest_cluster_count(image_path, wb_mode="none", wb_ref=None):
           f"For portraits, consider {knee_k}-{knee_k + 6} to resolve skin tones.")
 
 
+def collect_input_paths(args):
+    """Gather image paths from -i, --batch, and/or --batch-dir."""
+    paths = []
+    if args.input:
+        paths.append(args.input)
+    if args.batch:
+        paths.extend(args.batch)
+    if args.batch_dir:
+        if not os.path.isdir(args.batch_dir):
+            print(f"Error: Batch directory not found: {args.batch_dir}")
+            sys.exit(1)
+        exts = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp"}
+        for fname in sorted(os.listdir(args.batch_dir)):
+            if os.path.splitext(fname)[1].lower() in exts:
+                paths.append(os.path.join(args.batch_dir, fname))
+    # Deduplicate while preserving order
+    seen = set()
+    unique = []
+    for p in paths:
+        norm = os.path.normpath(p)
+        if norm not in seen:
+            seen.add(norm)
+            unique.append(norm)
+    return unique
+
+
+def run_pipeline(args):
+    """Generate the full ChromaMatch output set for one input image."""
+    apply_project_to_output_paths(args)
+
+    styles = resolve_style_list(args.style)
+    if args.style == "all":
+        print(f"Generating all {len(styles)} master-painter styles.")
+
+    if args.project:
+        print(f"Project output folder: {resolve_output_dir(args.project)}")
+
+    face_weight = args.face_weight if args.portrait else 0.0
+    palette_lab, palette_rgb, palette_names, labels_2d, original_img_rgb, coverage = process_image(
+        args.input, args.k, face_weight=face_weight, wb_mode=args.wb_mode, wb_ref=args.wb_ref
+    )
+
+    order = np.argsort(-coverage)
+    print("Canvas coverage by color (largest first):")
+    for idx in order:
+        print(f"  {coverage[idx] * 100:5.1f}%  {palette_names[idx]}")
+
+    recipes = generate_palette_pdf(args.out_palette, palette_lab, palette_rgb, palette_names, coverage)
+    print_color_profile_warnings(args.input, palette_lab, recipes)
+
+    generate_prep_sheet_pdf(
+        args.out_prep,
+        palette_lab,
+        palette_rgb,
+        palette_names,
+        coverage,
+        recipes,
+        labels_2d,
+        args.canvas_width,
+        args.canvas_height,
+        style=args.style,
+    )
+    generate_focal_report_pdf(
+        args.out_focal_report,
+        palette_lab,
+        palette_rgb,
+        palette_names,
+        labels_2d,
+        original_img_rgb,
+        coverage,
+        recipes,
+    )
+    style_previews = generate_canvas_pdfs(
+        args.out_canvas_original,
+        args.out_canvas_posterized,
+        args.out_canvas_outlines,
+        args.out_canvas_original_image,
+        args.out_canvas_outlines_image,
+        args.out_canvas_posterized_image,
+        palette_rgb,
+        palette_names,
+        labels_2d,
+        original_img_rgb,
+        args.canvas_width,
+        args.canvas_height,
+        args.grid_size,
+        recipes,
+        palette_lab=palette_lab,
+        styles=styles,
+        style_strength=args.style_strength,
+    )
+
+    if args.tile_print:
+        tile_sources = []
+        if args.out_canvas_original_image:
+            tile_sources.append(("original", args.out_canvas_original_image))
+        if args.out_canvas_posterized_image:
+            tile_sources.append(("posterized", args.out_canvas_posterized_image))
+        if args.style != "none" and args.style_strength > 0 and args.out_canvas_posterized_image:
+            for slug in styles:
+                tile_sources.append((
+                    f"posterized_{slug}",
+                    _styled_output_path(args.out_canvas_posterized_image, slug),
+                ))
+        if args.out_canvas_outlines_image:
+            out_dir = os.path.dirname(args.out_canvas_outlines_image) or "."
+            prefix = os.path.splitext(os.path.basename(args.out_canvas_outlines_image))[0]
+            if os.path.isdir(out_dir):
+                for fname in sorted(os.listdir(out_dir)):
+                    if fname.startswith(prefix + "_") and fname.lower().endswith(".png"):
+                        tile_sources.append((fname[:-4], os.path.join(out_dir, fname)))
+
+        tiles_dir = os.path.join(resolve_output_dir(args.project), "tiles")
+        tile_records = generate_print_tiles(
+            tile_sources,
+            args.canvas_width,
+            args.canvas_height,
+            tiles_dir,
+            args.printer_page,
+            args.print_margin,
+            args.print_overlap,
+        )
+        generate_assembly_guide_pdf(
+            args.out_assembly_guide,
+            tile_records,
+            args.canvas_width,
+            args.canvas_height,
+            args.printer_page,
+            args.print_margin,
+        )
+
+    generate_value_study_pdf(
+        args.out_value_study,
+        palette_lab,
+        labels_2d,
+        args.canvas_width,
+        args.canvas_height,
+        args.grid_size,
+    )
+    generate_temperature_pdf(
+        args.out_temperature,
+        palette_lab,
+        labels_2d,
+        args.canvas_width,
+        args.canvas_height,
+        args.grid_size,
+    )
+    generate_edge_map_pdf(
+        args.out_edge_map,
+        palette_lab,
+        labels_2d,
+        args.canvas_width,
+        args.canvas_height,
+        args.grid_size,
+    )
+
+    dpi = 150
+    target_w_px = int(args.canvas_width * dpi)
+    target_h_px = int(args.canvas_height * dpi)
+    original_rescaled = cv2.resize(
+        original_img_rgb, (target_w_px, target_h_px), interpolation=cv2.INTER_CUBIC
+    )
+
+    for style_slug in styles:
+        profile = get_style_profile(style_slug)
+        scaled = scale_style_profile(profile, args.style_strength) if profile else None
+        if not scaled:
+            continue
+        labels_styled = apply_style_to_labels(labels_2d, palette_lab, scaled)
+        labels_styled_high = cv2.resize(
+            labels_styled, (target_w_px, target_h_px), interpolation=cv2.INTER_NEAREST
+        )
+        display = profile.get("display_name", style_slug)
+        temp_push = float(scaled.get("temperature_push", 0) or 0)
+        temp_lab = _temperature_push_lab(palette_lab, temp_push) if temp_push else palette_lab
+
+        generate_value_study_pdf(
+            _styled_output_path(args.out_value_study, style_slug),
+            palette_lab,
+            labels_styled,
+            args.canvas_width,
+            args.canvas_height,
+            args.grid_size,
+            style_display=display,
+        )
+        generate_temperature_pdf(
+            _styled_output_path(args.out_temperature, style_slug),
+            temp_lab,
+            labels_styled,
+            args.canvas_width,
+            args.canvas_height,
+            args.grid_size,
+            style_display=display,
+            temperature_push=temp_push,
+        )
+        edge_strength = _compute_lab_edge_strength(palette_lab, labels_styled_high)
+        edge_keep = _style_edge_keep_mask(
+            edge_strength, labels_styled_high, palette_lab, scaled, original_rescaled
+        )
+        generate_edge_map_pdf(
+            _styled_output_path(args.out_edge_map, style_slug),
+            palette_lab,
+            labels_styled,
+            args.canvas_width,
+            args.canvas_height,
+            args.grid_size,
+            style_display=display,
+            edge_keep_mask=edge_keep,
+        )
+
+    generate_style_comparison_pdf(
+        args.out_style_compare,
+        style_previews,
+        args.canvas_width,
+        args.canvas_height,
+    )
+    print("Success! All PDFs generated successfully.")
+
+
 def main():
     parser = argparse.ArgumentParser(description="ChromaMatch Artist Helper - Structured Multi-PDF Studio Engine.")
-    parser.add_argument("-i", "--input", required=True, help="Path to the input image file (JPEG, PNG, etc.)")
+    parser.add_argument("-i", "--input", default=None, help="Path to the input image file (JPEG, PNG, etc.)")
+    parser.add_argument(
+        "--batch", nargs="+", default=None,
+        help="Additional input images to process in one run (each gets its own output folder)",
+    )
+    parser.add_argument(
+        "--batch-dir", default=None, dest="batch_dir",
+        help="Process every image in a folder (jpg/png/webp/tif)",
+    )
     parser.add_argument("--out-palette", default=os.path.join(OUTPUT_DIR, "chromamatch_palette.pdf"), help="Output Palette Companion PDF")
     parser.add_argument(
         "--out-canvas-original",
@@ -2552,11 +2917,16 @@ def main():
         help="Analyze the image, print a recommended -k value, and exit",
     )
     parser.add_argument(
+        "--styles",
+        default=None,
+        dest="styles_file",
+        help=f"Custom style profiles JSON (defaults to '{DEFAULT_STYLES_FILE}' if present)",
+    )
+    parser.add_argument(
         "--style",
-        choices=STYLE_CHOICES,
         default="none",
         help="Also emit styled posterized/outlines (palette and recipes unchanged). "
-             f"Use 'all' for every profile. Choices: {', '.join(STYLE_CHOICES[1:])}.",
+             "Use 'all' for every profile, or a style slug from styles.json.",
     )
     parser.add_argument(
         "--style-strength",
@@ -2612,10 +2982,30 @@ def main():
    
     args = parser.parse_args()
 
-    apply_project_to_output_paths(args)
+    styles_path = args.styles_file
+    if styles_path is None and os.path.exists(DEFAULT_STYLES_FILE):
+        styles_path = DEFAULT_STYLES_FILE
+    if styles_path:
+        if not os.path.exists(styles_path):
+            print(f"Error: Style profiles not found: {styles_path}")
+            sys.exit(1)
+        try:
+            load_style_profiles(styles_path)
+        except (ValueError, json.JSONDecodeError) as exc:
+            print(f"Error: Could not load style profiles '{styles_path}': {exc}")
+            sys.exit(1)
+        print(f"Using style profiles: {styles_path} ({len(STYLE_PROFILES)} styles)")
+
+    inputs = collect_input_paths(args)
+    if not inputs:
+        print("Error: Provide -i/--input, --batch, or --batch-dir.")
+        sys.exit(1)
 
     if args.suggest_k:
-        suggest_cluster_count(args.input, args.wb_mode, args.wb_ref)
+        if len(inputs) != 1:
+            print("Error: --suggest-k accepts exactly one input image.")
+            sys.exit(1)
+        suggest_cluster_count(inputs[0], args.wb_mode, args.wb_ref)
         sys.exit(0)
 
     db_path = args.paint_db
@@ -2638,13 +3028,17 @@ def main():
     if args.k < 2 or args.k > 40:
         print("Error: Number of palette color intervals must be between 2 and 40.")
         sys.exit(1)
-    
+
     if args.canvas_width < 4 or args.canvas_width > 48:
         print("Error: Canvas width must be between 4 and 48 inches.")
         sys.exit(1)
-    
+
     if args.canvas_height < 4 or args.canvas_height > 48:
         print("Error: Canvas height must be between 4 and 48 inches.")
+        sys.exit(1)
+
+    if args.style not in STYLE_CHOICES:
+        print(f"Error: Unknown style '{args.style}'. Available: {', '.join(STYLE_CHOICES)}")
         sys.exit(1)
 
     try:
@@ -2657,160 +3051,21 @@ def main():
         print("Error: --style-strength must be between 0.0 and 1.0.")
         sys.exit(1)
 
-    if args.project:
-        print(f"Project output folder: {resolve_output_dir(args.project)}")
+    saved_project = args.project
+    for batch_idx, input_path in enumerate(inputs):
+        if len(inputs) > 1:
+            print(f"\n=== Batch {batch_idx + 1}/{len(inputs)}: {input_path} ===")
+            args.input = input_path
+            if not saved_project:
+                stem = os.path.splitext(os.path.basename(input_path))[0]
+                args.project = _sanitize_project_name(stem)
+            else:
+                args.project = saved_project
+        else:
+            args.input = input_path
+            args.project = saved_project
 
-    styles = resolve_style_list(args.style)
-    if args.style == "all":
-        print(f"Generating all {len(styles)} master-painter styles.")
-
-    face_weight = args.face_weight if args.portrait else 0.0
-    palette_lab, palette_rgb, palette_names, labels_2d, original_img_rgb, coverage = process_image(
-        args.input, args.k, face_weight=face_weight, wb_mode=args.wb_mode, wb_ref=args.wb_ref
-    )
-
-    order = np.argsort(-coverage)
-    print("Canvas coverage by color (largest first):")
-    for idx in order:
-        print(f"  {coverage[idx] * 100:5.1f}%  {palette_names[idx]}")
-
-    recipes = generate_palette_pdf(args.out_palette, palette_lab, palette_rgb, palette_names, coverage)
-    generate_prep_sheet_pdf(
-        args.out_prep,
-        palette_lab,
-        palette_rgb,
-        palette_names,
-        coverage,
-        recipes,
-        labels_2d,
-        args.canvas_width,
-        args.canvas_height,
-        style=args.style,
-    )
-    generate_focal_report_pdf(
-        args.out_focal_report,
-        palette_lab,
-        palette_rgb,
-        palette_names,
-        labels_2d,
-        original_img_rgb,
-        coverage,
-        recipes,
-    )
-    style_previews = generate_canvas_pdfs(
-        args.out_canvas_original,
-        args.out_canvas_posterized,
-        args.out_canvas_outlines,
-        args.out_canvas_original_image,
-        args.out_canvas_outlines_image,
-        args.out_canvas_posterized_image,
-        palette_rgb,
-        palette_names,
-        labels_2d,
-        original_img_rgb,
-        args.canvas_width,
-        args.canvas_height,
-        args.grid_size,
-        recipes,
-        palette_lab=palette_lab,
-        styles=styles,
-        style_strength=args.style_strength,
-    )
-
-    if args.tile_print:
-        tile_sources = []
-        if args.out_canvas_original_image:
-            tile_sources.append(("original", args.out_canvas_original_image))
-        if args.out_canvas_posterized_image:
-            tile_sources.append(("posterized", args.out_canvas_posterized_image))
-        if args.style != "none" and args.style_strength > 0 and args.out_canvas_posterized_image:
-            for slug in styles:
-                tile_sources.append((
-                    f"posterized_{slug}",
-                    _styled_output_path(args.out_canvas_posterized_image, slug),
-                ))
-        if args.out_canvas_outlines_image:
-            out_dir = os.path.dirname(args.out_canvas_outlines_image) or "."
-            prefix = os.path.splitext(os.path.basename(args.out_canvas_outlines_image))[0]
-            for fname in sorted(os.listdir(out_dir)):
-                if fname.startswith(prefix + "_") and fname.lower().endswith(".png"):
-                    tile_sources.append((fname[:-4], os.path.join(out_dir, fname)))
-
-        tiles_dir = os.path.join(resolve_output_dir(args.project), "tiles")
-        tile_records = generate_print_tiles(
-            tile_sources,
-            args.canvas_width,
-            args.canvas_height,
-            tiles_dir,
-            args.printer_page,
-            args.print_margin,
-            args.print_overlap,
-        )
-        generate_assembly_guide_pdf(
-            args.out_assembly_guide,
-            tile_records,
-            args.canvas_width,
-            args.canvas_height,
-            args.printer_page,
-            args.print_margin,
-        )
-
-    generate_value_study_pdf(
-        args.out_value_study,
-        palette_lab,
-        labels_2d,
-        args.canvas_width,
-        args.canvas_height,
-        args.grid_size,
-    )
-    generate_temperature_pdf(
-        args.out_temperature,
-        palette_lab,
-        labels_2d,
-        args.canvas_width,
-        args.canvas_height,
-        args.grid_size,
-    )
-    for style_slug in styles:
-        profile = get_style_profile(style_slug)
-        scaled = scale_style_profile(profile, args.style_strength) if profile else None
-        if not scaled:
-            continue
-        labels_styled = apply_style_to_labels(labels_2d, palette_lab, scaled)
-        display = profile.get("display_name", style_slug)
-        generate_value_study_pdf(
-            _styled_output_path(args.out_value_study, style_slug),
-            palette_lab,
-            labels_styled,
-            args.canvas_width,
-            args.canvas_height,
-            args.grid_size,
-            style_display=display,
-        )
-        generate_temperature_pdf(
-            _styled_output_path(args.out_temperature, style_slug),
-            palette_lab,
-            labels_styled,
-            args.canvas_width,
-            args.canvas_height,
-            args.grid_size,
-            style_display=display,
-        )
-    generate_edge_map_pdf(
-        args.out_edge_map,
-        palette_lab,
-        labels_2d,
-        args.canvas_width,
-        args.canvas_height,
-        args.grid_size,
-    )
-    generate_style_comparison_pdf(
-        args.out_style_compare,
-        style_previews,
-        args.canvas_width,
-        args.canvas_height,
-    )
-    print("Success! All PDFs generated successfully.")
+        run_pipeline(args)
 
 if __name__ == "__main__":
     main()

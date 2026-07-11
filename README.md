@@ -108,7 +108,10 @@ python Chromamatch.py -i INPUT [options]
 | `--white-balance MODE` | `none` | Color-manage the source photo before clustering: `none` or `gray-world`. |
 | `--wb-ref FILE` | — | Crop of a neutral gray/white card for accurate source white balance (overrides `--white-balance`). |
 | `--suggest-k` | off | Analyze the image, print a recommended `-k`, and exit (no PDFs). |
-| `--style` | `none` | Also emit styled posterized/outlines. Use `all` for every profile, or one of: `sargent`, `zorn`, `rembrandt`, `vermeer`, `velazquez`, `caravaggio`, `fechin`, `hals`, `bouguereau`, `repin`, `titian`, `van-gogh`, `degas`, `toulouse-lautrec`. Palette unchanged. |
+| `--style` | `none` | Also emit styled posterized/outlines. Use `all` for every profile, or a slug from `styles.json`. |
+| `--styles FILE` | `styles.json` | Custom style profiles JSON (merged over built-ins). |
+| `--batch PATH ...` | — | Process multiple images; each gets `output/<filename>/` unless `--project` is set. |
+| `--batch-dir DIR` | — | Process every image in a folder. |
 | `--style-strength F` | `1.0` | Style effect 0.0–1.0 (weaker merge/edge filter at lower values). |
 | `--project NAME` | — | Write outputs to `output/<NAME>/` instead of `output/`. |
 | `--tile-print` | off | Split large reference PNGs into printer-page tiles + assembly guide. |
@@ -164,11 +167,18 @@ or importing into other software. Pass `--out-canvas-original-image ""` and/or
 `--out-canvas-outlines-image ""` to skip the image exports.
 
 With `--style <name>` or `--style all`, additional **styled** posterized, outline,
-value-study, and temperature files are written alongside the standard outputs
-(e.g. `chromamatch_canvas_posterized_sargent.pdf`, `chromamatch_value_study_sargent.pdf`).
-With two or more styles, a **style comparison** contact sheet
+value-study, temperature, and **edge-map** files are written alongside the standard outputs
+(e.g. `chromamatch_canvas_posterized_sargent.pdf`, `chromamatch_edge_map_titian.pdf`).
+Profiles with `temperature_push` (e.g. Titian in `styles.json`) warm-shift posterized
+and temperature maps. With two or more styles, a **style comparison** contact sheet
 (`output/chromamatch_style_compare.pdf`) is also generated.
-See [STYLES.md](STYLES.md) for all fourteen profiles. The palette PDF and recipes are unchanged.
+See [STYLES.md](STYLES.md) and `styles.json` for all fourteen profiles. The palette PDF and recipes are unchanged.
+
+**Color profile warnings** print after the palette sheet when the source lacks ICC data,
+recipe matches are weak, or palette colours may exceed printer gamut.
+
+**Batch mode:** `--batch img1.jpg img2.jpg` or `--batch-dir input/` processes each image
+into its own `output/<stem>/` folder automatically.
 
 With `--tile-print`, large PNGs are also split into `output/<project>/tiles/` with an
 **assembly guide** PDF listing each row/column tile.
