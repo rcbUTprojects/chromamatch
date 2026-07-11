@@ -64,9 +64,18 @@ Put your reference photo in the `input/` folder, then:
 python Chromamatch.py -i input/myphoto.jpg
 ```
 
-This uses the defaults (12 colors, 8"×8" canvas, 1" grid) and writes seven PDFs
+This uses the defaults (12 colors, 8"×8" canvas, 1" grid) and writes ten PDFs
 plus PNG exports into the `output/` folder. For a portrait at a real canvas size,
 see the examples below.
+
+```bash
+# Named project folder + Sargent style at half strength + printer tiles
+python Chromamatch.py -i input/portrait.jpg -k 20 --portrait -wi 18 -he 24 \
+  --project maria_18x24 --style sargent --style-strength 0.7 --tile-print
+
+# Compare all fourteen master-painter styles in one run
+python Chromamatch.py -i input/portrait.jpg -k 18 --portrait -wi 16 -he 20 --style all
+```
 
 ### Project folders
 
@@ -74,6 +83,8 @@ see the examples below.
 | --- | --- |
 | `input/` | Your reference photos and gray-card crops (not committed to git). |
 | `output/` | Generated PDFs and PNGs from each run (not committed to git). |
+| `output/<project>/` | Per-run subfolder when `--project` is set. |
+| `output/<project>/tiles/` | Printer-page tiles when `--tile-print` is used. |
 
 Both folders are created automatically on first use if they don't exist.
 
@@ -97,14 +108,25 @@ python Chromamatch.py -i INPUT [options]
 | `--white-balance MODE` | `none` | Color-manage the source photo before clustering: `none` or `gray-world`. |
 | `--wb-ref FILE` | — | Crop of a neutral gray/white card for accurate source white balance (overrides `--white-balance`). |
 | `--suggest-k` | off | Analyze the image, print a recommended `-k`, and exit (no PDFs). |
-| `--style` | `none` | Also emit styled posterized/outlines. Choices: `sargent`, `zorn`, `rembrandt`, `vermeer`, `velazquez`, `caravaggio`, `fechin`, `hals`, `bouguereau`, `repin`, `titian`, `van-gogh`, `degas`, `toulouse-lautrec`. Palette unchanged. |
+| `--style` | `none` | Also emit styled posterized/outlines. Use `all` for every profile, or one of: `sargent`, `zorn`, `rembrandt`, `vermeer`, `velazquez`, `caravaggio`, `fechin`, `hals`, `bouguereau`, `repin`, `titian`, `van-gogh`, `degas`, `toulouse-lautrec`. Palette unchanged. |
+| `--style-strength F` | `1.0` | Style effect 0.0–1.0 (weaker merge/edge filter at lower values). |
+| `--project NAME` | — | Write outputs to `output/<NAME>/` instead of `output/`. |
+| `--tile-print` | off | Split large reference PNGs into printer-page tiles + assembly guide. |
+| `--printer-page` | `letter` | Page size for tiling: `letter` or `a4`. |
+| `--print-margin IN` | `0.5` | Margin in inches on tiled pages. |
+| `--print-overlap IN` | `0.25` | Overlap between adjacent tiles (inches). |
 | `--paint-db FILE` | auto | Calibrated paint database JSON (auto-loads `paint_database.json` if present). |
 | `--out-palette FILE` | `output/chromamatch_palette.pdf` | Palette & recipe companion PDF. |
+| `--out-prep FILE` | `output/chromamatch_prep.pdf` | Painting prep sheet (block-in order, mix estimates, outline priority). |
+| `--out-focal-report FILE` | `output/chromamatch_focal_report.pdf` | Face/skin/focal palette usage vs whole canvas. |
 | `--out-canvas-original FILE` | `output/chromamatch_canvas_original.pdf` | 1:1 gridded original (2 duplicate pages). |
 | `--out-canvas-posterized FILE` | `output/chromamatch_canvas_posterized.pdf` | 1:1 posterized reference map. |
 | `--out-canvas-outlines FILE` | `output/chromamatch_canvas_outlines.pdf` | 1:1 per-color outline plates. |
 | `--out-canvas-original-image FILE` | `output/chromamatch_canvas_original.png` | Original reference grid as a PNG (grid, index labels, registration marks, and banner burned in). Set to `""` to skip. |
 | `--out-canvas-outlines-image FILE` | `output/chromamatch_canvas_outlines.png` | Outline plates as one PNG per color (`_NN_<color>` inserted before the suffix, e.g. `output/chromamatch_canvas_outlines_03_Deep_Scarlet.png`). Set to `""` to skip. |
+| `--out-canvas-posterized-image FILE` | `output/chromamatch_canvas_posterized.png` | Posterized reference as a PNG. Set to `""` to skip. |
+| `--out-assembly-guide FILE` | `output/chromamatch_assembly_guide.pdf` | Tile assembly guide (with `--tile-print`). |
+| `--out-style-compare FILE` | `output/chromamatch_style_compare.pdf` | Side-by-side style comparison contact sheet (2+ styles). |
 | `--out-value-study FILE` | `output/chromamatch_value_study.pdf` | Grayscale value map + 3- and 5-value notan. |
 | `--out-temperature FILE` | `output/chromamatch_temperature.pdf` | Warm/cool tint map + warm/neutral/cool zones. |
 | `--out-edge-map FILE` | `output/chromamatch_edge_map.pdf` | Lost-and-found edge map + hard-edges plate. |
@@ -116,17 +138,21 @@ python Chromamatch.py -i INPUT [options]
 
 ## 4. What gets generated
 
-Each run prints progress (`[1/8] … [8/8]`) and the active mixing model, then
-writes seven PDFs:
+Each run prints progress (`[1/11] … [11/11]`) and the active mixing model, then
+writes eleven PDFs (plus PNGs and optional tiles):
 
 1. **Palette companion** (`output/chromamatch_palette.pdf`) — A4. Every palette color as
    a labeled swatch with its name, the mixing recipe (percentages that sum to
    100%), and a color-coded **ΔE match score** (excellent / good / fair / poor).
-2. **Original reference** (`output/chromamatch_canvas_original.pdf`) — your photo at the
+2. **Painting prep** (`output/chromamatch_prep.pdf`) — Block-in order (dark masses →
+   accents), estimated mix quantities (ml/tsp), and which outline plates to print first.
+3. **Focal-region report** (`output/chromamatch_focal_report.pdf`) — How each palette
+   colour is used in the face, skin, and focal areas compared to the whole canvas.
+4. **Original reference** (`output/chromamatch_canvas_original.pdf`) — your photo at the
    target canvas size with the grid overlaid, **duplicated to 2 pages**.
-3. **Posterized reference** (`output/chromamatch_canvas_posterized.pdf`) — the image
+5. **Posterized reference** (`output/chromamatch_canvas_posterized.pdf`) — the image
    reduced to the flat palette colors, gridded, for blocking in.
-4. **Outline plates** (`output/chromamatch_canvas_outlines.pdf`) — one page per palette
+6. **Outline plates** (`output/chromamatch_canvas_outlines.pdf`) — one page per palette
    color showing exactly where that color goes (paint-by-region), each banner
    labeled with the color name and ΔE.
 
@@ -137,18 +163,27 @@ labels, registration marks, and banner burned in — handy for viewing on a tabl
 or importing into other software. Pass `--out-canvas-original-image ""` and/or
 `--out-canvas-outlines-image ""` to skip the image exports.
 
-With `--style <name>`, additional **styled** posterized and outline files are
-written alongside the standard outputs (e.g. `chromamatch_canvas_posterized_sargent.pdf`).
+With `--style <name>` or `--style all`, additional **styled** posterized, outline,
+value-study, and temperature files are written alongside the standard outputs
+(e.g. `chromamatch_canvas_posterized_sargent.pdf`, `chromamatch_value_study_sargent.pdf`).
+With two or more styles, a **style comparison** contact sheet
+(`output/chromamatch_style_compare.pdf`) is also generated.
 See [STYLES.md](STYLES.md) for all fourteen profiles. The palette PDF and recipes are unchanged.
-5. **Value & notan study** (`output/chromamatch_value_study.pdf`) — grayscale value map
+
+With `--tile-print`, large PNGs are also split into `output/<project>/tiles/` with an
+**assembly guide** PDF listing each row/column tile.
+
+7. **Value & notan study** (`output/chromamatch_value_study.pdf`) — grayscale value map
    plus simplified 3-value and 5-value notans for tonal planning.
-6. **Temperature map** (`output/chromamatch_temperature.pdf`) — a warm/cool tint of the
+8. **Temperature map** (`output/chromamatch_temperature.pdf`) — a warm/cool tint of the
    image (orange = warm, blue = cool, gray = neutral) plus a simplified
    warm/neutral/cool zone block-in, for planning color-temperature shifts (key
    for believable skin).
-7. **Edge map** (`output/chromamatch_edge_map.pdf`) — a "lost-and-found" plate where
+9. **Edge map** (`output/chromamatch_edge_map.pdf`) — a "lost-and-found" plate where
    line darkness scales with local contrast (hard edges crisp, soft edges
    faint), plus a hard-edges-only plate showing the edges to keep sharp.
+10. **Style comparison** (`output/chromamatch_style_compare.pdf`) — when `--style all`
+    or multiple styles are requested, a contact sheet of posterized previews.
 
 The 1:1 sheets are sized to your `--canvas-width`/`--canvas-height` and tile
 across multiple printer pages. Each sheet has **corner crop marks and
