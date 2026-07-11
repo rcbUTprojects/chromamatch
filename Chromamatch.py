@@ -46,6 +46,29 @@ PAINT_DATABASE = {
 DEFAULT_PAINT_DB_FILE = "paint_database.json"
 OUTPUT_DIR = "output"
 
+# Style profiles reshape posterized regions and outline edges; palette/recipes stay fixed.
+STYLE_PROFILES = {
+    "sargent": {
+        "display_name": "Sargent",
+        "value_bands": 5,
+        "merge_value_threshold": 12.0,
+        "edge_keep_percentile": 70.0,
+        "shadow_l_threshold": 45.0,
+        "shadow_edge_extra_percentile": 18.0,
+        "focal_face_percentile_relief": 22.0,
+    },
+}
+
+
+def get_style_profile(style_name):
+    """Return a style profile dict, or None when style is disabled."""
+    if not style_name or style_name == "none":
+        return None
+    key = style_name.lower()
+    if key not in STYLE_PROFILES:
+        raise ValueError(f"Unknown style '{style_name}'. Available: {', '.join(STYLE_PROFILES)}")
+    return STYLE_PROFILES[key]
+
 
 def _ensure_parent_dir(path):
     """Create the parent directory for a file path if needed."""
@@ -824,6 +847,256 @@ def _draw_reference_overlay_image(img_rgb, canvas_w, canvas_h, grid_size, label,
     return pil.convert("RGB")
 
 
+def _styled_output_path(path, style):
+    """Insert a style slug before the file suffix (e.g. *_sargent.pdf)."""
+    if not style or style == "none":
+        return path
+    root, ext = os.path.splitext(path)
+    return f"{root}_{style}{ext}"
+
+
+def _palette_value_bands(l_values, n_bands):
+    """Assign each palette entry to one of n evenly spaced lightness bands."""
+    edges = np.linspace(0.0, 100.0, n_bands + 1)[1:-1]
+    return np.clip(np.digitize(np.asarray(l_values, dtype=np.float64), edges), 0, n_bands - 1)
+
+
+def _label_adjacency_pairs(labels):
+    """Undirected pairs of palette indices that share a boundary."""
+    h, w = labels.shape
+    pairs = set()
+    for y in range(h - 1):
+        row = labels[y]
+        row_below = labels[y + 1]
+        for x in range(w - 1):
+            a, b = int(row[x]), int(row[x + 1])
+            if a != b:
+                pairs.add((min(a, b), max(a, b)))
+            a, b = int(row[x]), int(row_below[x])
+            if a != b:
+                pairs.add((min(a, b), max(a, b)))
+    return pairs
+
+
+def apply_style_to_labels(labels_2d, palette_lab, profile):
+    """
+    Sargent-style simplification: merge adjacent regions that share a value band
+    and are close in lightness, favouring the palette colour with more coverage.
+    """
+    labels = labels_2d.astype(np.uint8)
+    n = len(palette_lab)
+    lab = np.asarray(palette_lab, dtype=np.float32)
+    bands = _palette_value_bands(lab[:, 0], profile["value_bands"])
+    counts = np.bincount(labels.ravel(), minlength=n).astype(np.int64)
+
+    parent = list(range(n))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            if counts[ra] >= counts[rb]:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    merge_l = float(profile.get("merge_value_threshold", 12.0))
+    for a, b in _label_adjacency_pairs(labels):
+        if bands[a] != bands[b]:
+            continue
+        if abs(float(lab[a, 0]) - float(lab[b, 0])) <= merge_l:
+            union(a, b)
+
+    groups = {}
+    for idx in range(n):
+        groups.setdefault(find(idx), []).append(idx)
+
+    label_map = np.arange(n, dtype=np.uint8)
+    for members in groups.values():
+        rep = max(members, key=lambda m: counts[m])
+        for m in members:
+            label_map[m] = rep
+
+    return label_map[labels]
+
+
+def _compute_lab_edge_strength(palette_lab, labels_high_res):
+    """Per-pixel edge strength from CIELAB gradients across posterized boundaries."""
+    lab_img = np.asarray(palette_lab, dtype=np.float32)[labels_high_res]
+    gx = cv2.Sobel(lab_img, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(lab_img, cv2.CV_32F, 0, 1, ksize=3)
+    strength = np.sqrt(np.sum(gx * gx + gy * gy, axis=2))
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    return cv2.dilate(strength, kernel)
+
+
+def _face_emphasis_map(img_rgb, target_shape):
+    """Soft 0-1 map peaking on detected face boxes (for focal edge bias)."""
+    th, tw = target_shape
+    if img_rgb.shape[0] != th or img_rgb.shape[1] != tw:
+        img = cv2.resize(img_rgb, (tw, th), interpolation=cv2.INTER_AREA)
+    else:
+        img = img_rgb
+
+    emphasis = np.zeros((th, tw), dtype=np.float32)
+    gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+    cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    if cascade.empty():
+        return emphasis
+
+    faces = cascade.detectMultiScale(
+        gray, scaleFactor=1.1, minNeighbors=5,
+        minSize=(max(20, tw // 12), max(20, th // 12)),
+    )
+    for (fx, fy, fw, fh) in faces:
+        pad_x, pad_y = int(fw * 0.15), int(fh * 0.20)
+        x0, y0 = max(0, fx - pad_x), max(0, fy - pad_y)
+        x1, y1 = min(tw, fx + fw + pad_x), min(th, fy + fh + pad_y)
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        rx, ry = max((x1 - x0) / 2.0, 1.0), max((y1 - y0) / 2.0, 1.0)
+        yy, xx = np.ogrid[:th, :tw]
+        dist2 = ((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2
+        blob = np.exp(-0.5 * dist2).astype(np.float32)
+        emphasis = np.maximum(emphasis, blob)
+    return np.clip(emphasis, 0.0, 1.0)
+
+
+def _style_edge_keep_mask(strength, labels_styled, palette_lab, profile, img_rgb):
+    """
+    Decide which boundary pixels survive on styled outline plates.
+    Sargent: keep only the strongest ~30% of edges, lose more in shadow, keep
+    more near the face.
+    """
+    nonzero = strength[strength > 1e-6]
+    if nonzero.size == 0:
+        return np.zeros_like(strength, dtype=bool)
+
+    base_pct = float(profile.get("edge_keep_percentile", 70.0))
+    shadow_extra = float(profile.get("shadow_edge_extra_percentile", 18.0))
+    face_relief = float(profile.get("focal_face_percentile_relief", 22.0))
+
+    base_thr = float(np.percentile(nonzero, base_pct))
+    shadow_thr = float(np.percentile(nonzero, min(98.0, base_pct + shadow_extra)))
+    face_thr = float(np.percentile(nonzero, max(0.0, base_pct - face_relief)))
+
+    lightness = np.asarray(palette_lab, dtype=np.float32)[labels_styled, 0]
+    in_shadow = lightness < float(profile.get("shadow_l_threshold", 45.0))
+    keep = np.where(in_shadow, strength >= shadow_thr, strength >= base_thr)
+
+    face_map = _face_emphasis_map(img_rgb, labels_styled.shape)
+    keep |= (face_map > 0.25) & (strength >= face_thr)
+    return keep
+
+
+def _write_posterized_outlines_bundle(
+    labels_high_res,
+    posterized_path,
+    outlines_path,
+    outlines_image_path,
+    posterized_label,
+    palette_rgb,
+    palette_names,
+    computed_recipes,
+    canvas_w,
+    canvas_h,
+    grid_size,
+    dpi,
+    work_dir,
+    c_w_pts,
+    c_h_pts,
+    edge_keep_mask=None,
+    temp_tag="",
+):
+    """Write one posterized sheet and per-colour outline plates for a label map."""
+    _ensure_parent_dir(posterized_path)
+    _ensure_parent_dir(outlines_path)
+    if outlines_image_path:
+        _ensure_parent_dir(outlines_image_path)
+
+    target_h_px, target_w_px = labels_high_res.shape
+    posterized = palette_rgb[labels_high_res]
+    temp_ref = os.path.join(work_dir, f"temp_ref{temp_tag}.png")
+    Image.fromarray(posterized).save(temp_ref)
+
+    posterized_pdf = canvas.Canvas(posterized_path, pagesize=(c_w_pts, c_h_pts))
+    _draw_grid_reference_page(
+        posterized_pdf, temp_ref, c_w_pts, c_h_pts, canvas_w, canvas_h, grid_size, posterized_label
+    )
+    posterized_pdf.save()
+    print(f"  Posterized reference: {posterized_path}")
+
+    outlines_pdf = canvas.Canvas(outlines_path, pagesize=(c_w_pts, c_h_pts))
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    white_name = _identify_white_name(PAINT_DATABASE)
+    pages_written = 0
+
+    for idx in range(len(palette_rgb)):
+        if not np.any(labels_high_res == idx):
+            continue
+
+        mask = (labels_high_res == idx).astype(np.uint8) * 255
+        contour_mask = cv2.morphologyEx(mask, cv2.MORPH_GRADIENT, kernel)
+        if edge_keep_mask is not None:
+            contour_mask = np.where(edge_keep_mask & (contour_mask > 0), 255, 0).astype(np.uint8)
+        if not np.any(contour_mask):
+            continue
+
+        outline_plate = np.ones((target_h_px, target_w_px, 3), dtype=np.uint8) * 255
+        outline_plate[contour_mask > 0] = [0, 0, 0]
+
+        temp_contour = os.path.join(work_dir, f"temp_contour{temp_tag}_{idx}.png")
+        Image.fromarray(outline_plate).save(temp_contour)
+
+        if pages_written > 0:
+            outlines_pdf.showPage()
+        pages_written += 1
+
+        outlines_pdf.setPageSize((c_w_pts, c_h_pts))
+        outlines_pdf.drawImage(temp_contour, 0, 0, width=c_w_pts, height=c_h_pts)
+        draw_canvas_grid(outlines_pdf, canvas_w, canvas_h, grid_size)
+
+        outlines_pdf.setFillColor(colors.HexColor("#FFFFFF"))
+        outlines_pdf.rect(28, 14, 520, 22, fill=True, stroke=False)
+        outlines_pdf.setFillColor(colors.HexColor("#000000"))
+        outlines_pdf.setFont("Helvetica-Bold", 10)
+
+        entry = computed_recipes[idx]
+        mix = entry["mix"]
+        delta_e = entry["delta_e"]
+        cover = entry.get("coverage")
+        base_mix, white_info = format_mix_with_white(mix, white_name)
+        recipe_summary = ", ".join([f"{v}% {k.split()[0]}" for k, v in base_mix.items()])
+        if white_info:
+            recipe_summary += f" (+white 1:{white_info[1]:.1f})"
+        de_txt = "dE n/a" if not np.isfinite(delta_e) else f"dE {delta_e:.1f}"
+        cover_txt = f" | {cover * 100:.0f}% area" if cover is not None else ""
+        banner_text = f"{palette_names[idx]} | {de_txt}{cover_txt} | Mix: {recipe_summary}"
+        outlines_pdf.drawString(34, 20, banner_text)
+
+        if outlines_image_path:
+            plate_path = _indexed_image_path(outlines_image_path, idx + 1, palette_names[idx])
+            _draw_reference_overlay_image(
+                outline_plate, canvas_w, canvas_h, grid_size, banner_text, dpi
+            ).save(plate_path, dpi=(dpi, dpi))
+
+        if os.path.exists(temp_contour):
+            os.remove(temp_contour)
+
+    outlines_pdf.save()
+    print(f"  Outline plates ({pages_written} pages): {outlines_path}")
+    if outlines_image_path:
+        root, ext = os.path.splitext(outlines_image_path)
+        print(f"  Outline plate images ({pages_written} files): {root}_NN_<color>{ext}")
+
+    if os.path.exists(temp_ref):
+        os.remove(temp_ref)
+
+
 def _indexed_image_path(base_path, index, name):
     """Insert a 1-based index and a filesystem-safe color name before the suffix."""
     root, ext = os.path.splitext(base_path)
@@ -845,6 +1118,8 @@ def generate_canvas_pdfs(
     canvas_h,
     grid_size,
     computed_recipes,
+    palette_lab=None,
+    style=None,
 ):
     print(f"[5/8] Generating canvas print PDFs ({canvas_w}x{canvas_h})...")
 
@@ -862,15 +1137,12 @@ def generate_canvas_pdfs(
 
     original_rescaled = cv2.resize(original_img_rgb, (target_w_px, target_h_px), interpolation=cv2.INTER_CUBIC)
     labels_high_res = cv2.resize(labels_2d, (target_w_px, target_h_px), interpolation=cv2.INTER_NEAREST)
-    posterized_high_res = palette_rgb[labels_high_res]
 
     work_dir = os.path.dirname(out_original_path) or "."
     os.makedirs(work_dir, exist_ok=True)
 
     temp_orig_path = os.path.join(work_dir, "temp_original.png")
-    temp_ref_path = os.path.join(work_dir, "temp_ref.png")
     Image.fromarray(original_rescaled).save(temp_orig_path)
-    Image.fromarray(posterized_high_res).save(temp_ref_path)
 
     c_w_pts = canvas_w * 72
     c_h_pts = canvas_h * 72
@@ -894,69 +1166,65 @@ def generate_canvas_pdfs(
         ).save(out_original_image, dpi=(dpi, dpi))
         print(f"  Original grid image: {out_original_image}")
 
-    posterized_pdf = canvas.Canvas(out_posterized_path, pagesize=(c_w_pts, c_h_pts))
-    _draw_grid_reference_page(
-        posterized_pdf, temp_ref_path, c_w_pts, c_h_pts, canvas_w, canvas_h, grid_size, posterized_label
+    _write_posterized_outlines_bundle(
+        labels_high_res,
+        out_posterized_path,
+        out_outlines_path,
+        out_outlines_image,
+        posterized_label,
+        palette_rgb,
+        palette_names,
+        computed_recipes,
+        canvas_w,
+        canvas_h,
+        grid_size,
+        dpi,
+        work_dir,
+        c_w_pts,
+        c_h_pts,
     )
-    posterized_pdf.save()
-    print(f"  Posterized reference: {out_posterized_path}")
 
-    outlines_pdf = canvas.Canvas(out_outlines_path, pagesize=(c_w_pts, c_h_pts))
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    profile = get_style_profile(style)
+    if profile and palette_lab is not None:
+        style_slug = style.lower()
+        display = profile.get("display_name", style_slug.title())
+        print(f"  Applying {display} style (value bands: {profile['value_bands']}, "
+              f"edge keep ~{100 - profile['edge_keep_percentile']:.0f}%)...")
 
-    for idx in range(len(palette_rgb)):
-        mask = (labels_high_res == idx).astype(np.uint8) * 255
-        contour_mask = cv2.morphologyEx(mask, cv2.MORPH_GRADIENT, kernel)
+        labels_styled_low = apply_style_to_labels(labels_2d, palette_lab, profile)
+        labels_styled_high = cv2.resize(
+            labels_styled_low, (target_w_px, target_h_px), interpolation=cv2.INTER_NEAREST
+        )
+        edge_strength = _compute_lab_edge_strength(palette_lab, labels_styled_high)
+        edge_keep = _style_edge_keep_mask(
+            edge_strength, labels_styled_high, palette_lab, profile, original_rescaled
+        )
 
-        outline_plate = np.ones((target_h_px, target_w_px, 3), dtype=np.uint8) * 255
-        outline_plate[contour_mask > 0] = [0, 0, 0]
+        styled_posterized_label = (
+            f"Posterized Reference Map - {display} style ({canvas_w}x{canvas_h})"
+        )
+        _write_posterized_outlines_bundle(
+            labels_styled_high,
+            _styled_output_path(out_posterized_path, style_slug),
+            _styled_output_path(out_outlines_path, style_slug),
+            _styled_output_path(out_outlines_image, style_slug) if out_outlines_image else None,
+            styled_posterized_label,
+            palette_rgb,
+            palette_names,
+            computed_recipes,
+            canvas_w,
+            canvas_h,
+            grid_size,
+            dpi,
+            work_dir,
+            c_w_pts,
+            c_h_pts,
+            edge_keep_mask=edge_keep,
+            temp_tag=f"_{style_slug}",
+        )
 
-        temp_contour_path = os.path.join(work_dir, f"temp_contour_{idx}.png")
-        Image.fromarray(outline_plate).save(temp_contour_path)
-
-        outlines_pdf.setPageSize((c_w_pts, c_h_pts))
-        outlines_pdf.drawImage(temp_contour_path, 0, 0, width=c_w_pts, height=c_h_pts)
-        draw_canvas_grid(outlines_pdf, canvas_w, canvas_h, grid_size)
-
-        outlines_pdf.setFillColor(colors.HexColor("#FFFFFF"))
-        outlines_pdf.rect(28, 14, 520, 22, fill=True, stroke=False)
-        outlines_pdf.setFillColor(colors.HexColor("#000000"))
-        outlines_pdf.setFont("Helvetica-Bold", 10)
-
-        entry = computed_recipes[idx]
-        mix = entry["mix"]
-        delta_e = entry["delta_e"]
-        cover = entry.get("coverage")
-        base_mix, white_info = format_mix_with_white(mix, _identify_white_name(PAINT_DATABASE))
-        recipe_summary = ", ".join([f"{v}% {k.split()[0]}" for k, v in base_mix.items()])
-        if white_info:
-            recipe_summary += f" (+white 1:{white_info[1]:.1f})"
-        de_txt = "dE n/a" if not np.isfinite(delta_e) else f"dE {delta_e:.1f}"
-        cover_txt = f" | {cover * 100:.0f}% area" if cover is not None else ""
-        banner_text = f"{palette_names[idx]} | {de_txt}{cover_txt} | Mix: {recipe_summary}"
-        outlines_pdf.drawString(34, 20, banner_text)
-
-        if out_outlines_image:
-            plate_path = _indexed_image_path(out_outlines_image, idx + 1, palette_names[idx])
-            _draw_reference_overlay_image(
-                outline_plate, canvas_w, canvas_h, grid_size, banner_text, dpi
-            ).save(plate_path, dpi=(dpi, dpi))
-
-        if idx < len(palette_rgb) - 1:
-            outlines_pdf.showPage()
-
-        if os.path.exists(temp_contour_path):
-            os.remove(temp_contour_path)
-
-    outlines_pdf.save()
-    print(f"  Outline plates ({len(palette_rgb)} pages): {out_outlines_path}")
-    if out_outlines_image:
-        root, ext = os.path.splitext(out_outlines_image)
-        print(f"  Outline plate images ({len(palette_rgb)} files): {root}_NN_<color>{ext}")
-
-    for path in [temp_orig_path, temp_ref_path]:
-        if os.path.exists(path):
-            os.remove(path)
+    if os.path.exists(temp_orig_path):
+        os.remove(temp_orig_path)
 
     print("Success! Canvas print PDFs compiled.")
 
@@ -1394,6 +1662,13 @@ def main():
         "--suggest-k", action="store_true", dest="suggest_k",
         help="Analyze the image, print a recommended -k value, and exit",
     )
+    parser.add_argument(
+        "--style",
+        choices=["none", "sargent"],
+        default="none",
+        help="Also emit styled posterized/outlines (palette and recipes unchanged). "
+             "Currently: sargent (broad masses, selective edges).",
+    )
    
     args = parser.parse_args()
 
@@ -1430,6 +1705,12 @@ def main():
         print("Error: Canvas height must be between 4 and 48 inches.")
         sys.exit(1)
 
+    try:
+        get_style_profile(args.style)
+    except ValueError as exc:
+        print(f"Error: {exc}")
+        sys.exit(1)
+
     face_weight = args.face_weight if args.portrait else 0.0
     palette_lab, palette_rgb, palette_names, labels_2d, original_img_rgb, coverage = process_image(
         args.input, args.k, face_weight=face_weight, wb_mode=args.wb_mode, wb_ref=args.wb_ref
@@ -1455,6 +1736,8 @@ def main():
         args.canvas_height,
         args.grid_size,
         recipes,
+        palette_lab=palette_lab,
+        style=args.style,
     )
     generate_value_study_pdf(
         args.out_value_study,

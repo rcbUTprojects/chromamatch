@@ -97,6 +97,7 @@ python Chromamatch.py -i INPUT [options]
 | `--white-balance MODE` | `none` | Color-manage the source photo before clustering: `none` or `gray-world`. |
 | `--wb-ref FILE` | — | Crop of a neutral gray/white card for accurate source white balance (overrides `--white-balance`). |
 | `--suggest-k` | off | Analyze the image, print a recommended `-k`, and exit (no PDFs). |
+| `--style` | `none` | Also emit styled posterized/outlines (`sargent`: broad masses, sparse edges). Palette unchanged. |
 | `--paint-db FILE` | auto | Calibrated paint database JSON (auto-loads `paint_database.json` if present). |
 | `--out-palette FILE` | `output/chromamatch_palette.pdf` | Palette & recipe companion PDF. |
 | `--out-canvas-original FILE` | `output/chromamatch_canvas_original.pdf` | 1:1 gridded original (2 duplicate pages). |
@@ -135,6 +136,10 @@ exported as **PNG images** (`output/chromamatch_canvas_original.png` and one
 labels, registration marks, and banner burned in — handy for viewing on a tablet
 or importing into other software. Pass `--out-canvas-original-image ""` and/or
 `--out-canvas-outlines-image ""` to skip the image exports.
+
+With `--style sargent`, additional **styled** posterized and outline files are
+written alongside the standard outputs (e.g. `chromamatch_canvas_posterized_sargent.pdf`).
+The palette PDF and recipes are unchanged.
 5. **Value & notan study** (`output/chromamatch_value_study.pdf`) — grayscale value map
    plus simplified 3-value and 5-value notans for tonal planning.
 6. **Temperature map** (`output/chromamatch_temperature.pdf`) — a warm/cool tint of the
@@ -293,4 +298,5 @@ python calibrate_paints.py sample-ramp ramp.jpg --white-ref graycard.jpg
 | `Chromamatch.py` | Main tool — generates the studio PDFs. |
 | `calibrate_paints.py` | Calibrate the paint database to your real tubes. |
 | `CALIBRATION.md` | Step-by-step calibration instructions. |
+| `STYLES.md` | Planned master-painter style profiles (Sargent, Zorn, Rembrandt, etc.) and how they differ. |
 | `paint_database.json` | Your calibrated paints (auto-loaded if present). |
